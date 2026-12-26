@@ -12,6 +12,7 @@
 ## Fixes
 - **Claude usage** no longer counts cached tokens twice for streamed replies in OpenAI format, so new prompt totals and costs will be lower. 1-hour cache writes now use their own rate. Existing usage history is not corrected.
 - **Gemini** keeps every system and developer message instead of only the last system message, including on Gemini CLI, Antigravity and Vertex.
+- **Gemini `/v1beta`** now supports tools, tool results, images, thinking settings, JSON schemas and stop sequences for chat, and returns tool calls. Streamed replies no longer lose text split across network chunks. Requests with `cachedContent` return a 400 error because it is not supported. Gemini chat also accepts `stop`, `response_format` and `tool_choice` in OpenAI format.
 
 # v0.6.5 (2026-12-22)
 

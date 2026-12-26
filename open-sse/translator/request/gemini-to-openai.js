@@ -1,6 +1,7 @@
 import { register } from "../index.js";
 import { FORMATS } from "../formats.js";
 import { adjustMaxTokens } from "../formats/maxTokens.js";
+import { normalizeSchemaTypes } from "../formats/gemini.js";
 import { encodeDataUri } from "../concerns/image.js";
 import { collapseTextParts } from "../concerns/message.js";
 import { ROLE, GEMINI_ROLE, OPENAI_BLOCK } from "../schema/index.js";
@@ -26,6 +27,25 @@ export function geminiToOpenAIRequest(model, body, stream) {
     if (config.topP !== undefined) {
       result.top_p = config.topP;
     }
+    // Strict OpenAI-compatible upstreams reject top_k, so only Gemini-family models get it.
+    if (config.topK !== undefined && /gemini|gemma/i.test(model)) {
+      result.top_k = config.topK;
+    }
+    if (config.stopSequences?.length) {
+      result.stop = config.stopSequences;
+    }
+    // Kept in Gemini shape: extractThinking() reads it and applyThinking() maps it per provider.
+    // includeThoughts alone carries no thinking intent and would leak upstream unmapped.
+    const { thinkingBudget, thinkingLevel } = config.thinkingConfig || {};
+    if (thinkingBudget !== undefined || thinkingLevel !== undefined) {
+      result.thinkingConfig = config.thinkingConfig;
+    }
+    if (config.responseMimeType === "application/json") {
+      const schema = config.responseJsonSchema || normalizeSchemaTypes(config.responseSchema);
+      result.response_format = schema
+        ? { type: "json_schema", json_schema: { name: "response", schema } }
+        : { type: "json_object" };
+    }
   }
 
   // System instruction
@@ -41,8 +61,9 @@ export function geminiToOpenAIRequest(model, body, stream) {
 
   // Convert contents to messages
   if (body.contents && Array.isArray(body.contents)) {
+    const callIds = createCallIdTracker();
     for (const content of body.contents) {
-      const converted = convertGeminiContent(content);
+      const converted = convertGeminiContent(content, callIds);
       if (converted) {
         if (Array.isArray(converted)) result.messages.push(...converted);
         else result.messages.push(converted);
@@ -61,7 +82,7 @@ export function geminiToOpenAIRequest(model, body, stream) {
             function: {
               name: func.name,
               description: func.description || "",
-              parameters: func.parameters || { type: "object", properties: {} }
+              parameters: normalizeSchemaTypes(func.parameters) || func.parametersJsonSchema || { type: "object", properties: {} }
             }
           });
         }
@@ -69,12 +90,59 @@ export function geminiToOpenAIRequest(model, body, stream) {
     }
   }
 
+  // Only Google built-in tools were declared; some providers reject an empty array.
+  if (result.tools?.length === 0) delete result.tools;
+  applyToolConfig(result, body.toolConfig?.functionCallingConfig);
+
   return result;
 }
 
+// Gemini functionCallingConfig -> OpenAI tool_choice (rejected upstream when there are no tools)
+function applyToolConfig(result, config) {
+  if (!config?.mode || !result.tools?.length) return;
+  if (config.mode === "NONE") {
+    result.tool_choice = "none";
+  } else if (config.mode === "ANY") {
+    const allowed = config.allowedFunctionNames || [];
+    if (allowed.length > 0) {
+      result.tools = result.tools.filter((tool) => allowed.includes(tool.function.name));
+    }
+    result.tool_choice = allowed.length === 1
+      ? { type: OPENAI_BLOCK.FUNCTION, function: { name: allowed[0] } }
+      : "required";
+  } else {
+    result.tool_choice = "auto";
+  }
+}
+
+// Gemini call ids are optional. Derive deterministic ones from the name, numbered when a name
+// repeats, and answer id-less responses with the oldest open call of the same name.
+function createCallIdTracker() {
+  const counts = new Map();
+  const open = new Map();
+  return {
+    forCall({ id, name }) {
+      if (!id) {
+        const n = (counts.get(name) || 0) + 1;
+        counts.set(name, n);
+        id = n === 1 ? `call_${name}` : `call_${name}__${n}`;
+      }
+      open.set(name, [...(open.get(name) || []), id]);
+      return id;
+    },
+    forResponse({ id, name }) {
+      const ids = open.get(name) || [];
+      const resolved = id || ids[0] || `call_${name}`;
+      open.set(name, ids.filter((openId) => openId !== resolved));
+      return resolved;
+    },
+  };
+}
+
 // Convert Gemini content to OpenAI message
-function convertGeminiContent(content) {
-  const role = content.role === GEMINI_ROLE.USER ? ROLE.USER : ROLE.ASSISTANT;
+function convertGeminiContent(content, callIds) {
+  // Gemini treats a missing role as user.
+  const role = content.role === GEMINI_ROLE.MODEL ? ROLE.ASSISTANT : ROLE.USER;
   
   if (!content.parts || !Array.isArray(content.parts)) {
     return null;
@@ -85,7 +153,8 @@ function convertGeminiContent(content) {
   const toolResults = [];
 
   for (const part of content.parts) {
-    if (part.text !== undefined) {
+    // Thought summaries are output only; replaying them would turn reasoning into an answer.
+    if (part.text !== undefined && part.thought !== true) {
       parts.push({ type: OPENAI_BLOCK.TEXT, text: part.text });
     }
 
@@ -99,10 +168,8 @@ function convertGeminiContent(content) {
     }
 
     if (part.functionCall) {
-      // Gemini lacks a native call id; derive a deterministic one from the name so the
-      // matching functionResponse maps to the same tool_call_id (providers require pairing).
       toolCalls.push({
-        id: part.functionCall.id || `call_${part.functionCall.name}`,
+        id: callIds.forCall(part.functionCall),
         type: OPENAI_BLOCK.FUNCTION,
         function: {
           name: part.functionCall.name,
@@ -114,7 +181,7 @@ function convertGeminiContent(content) {
     if (part.functionResponse) {
       toolResults.push({
         role: ROLE.TOOL,
-        tool_call_id: part.functionResponse.id || `call_${part.functionResponse.name}`,
+        tool_call_id: callIds.forResponse(part.functionResponse),
         content: JSON.stringify(part.functionResponse.response?.result || part.functionResponse.response || {})
       });
     }
@@ -124,7 +191,7 @@ function convertGeminiContent(content) {
   if (toolCalls.length > 0) {
     message = { role: ROLE.ASSISTANT };
     if (parts.length > 0) {
-      message.content = parts.length === 1 ? parts[0].text : parts;
+      message.content = collapseTextParts(parts);
     }
     message.tool_calls = toolCalls;
   } else if (parts.length > 0) {
@@ -146,7 +213,7 @@ function convertGeminiContent(content) {
 function extractGeminiText(content) {
   if (typeof content === "string") return content;
   if (content.parts && Array.isArray(content.parts)) {
-    return content.parts.map(p => p.text || "").join("");
+    return content.parts.map(p => p.text || "").join("\n");
   }
   return "";
 }

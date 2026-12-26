@@ -1,6 +1,7 @@
 import { register } from "../index.js";
 import { FORMATS } from "../formats.js";
 import { adjustMaxTokens } from "../formats/maxTokens.js";
+import { normalizeSchemaTypes } from "../formats/gemini.js";
 import { encodeDataUri } from "../concerns/image.js";
 import { ROLE, GEMINI_ROLE, OPENAI_BLOCK } from "../schema/index.js";
 import { budgetToEffort } from "../concerns/thinking.js";
@@ -80,37 +81,6 @@ export function antigravityToOpenAIRequest(model, body, stream) {
         }
       }
     }
-  }
-
-  return result;
-}
-
-// Recursively convert Antigravity schema types (OBJECT, STRING, etc.) to lowercase
-// and strip unsupported fields like enumDescriptions
-function normalizeSchemaTypes(schema) {
-  if (!schema || typeof schema !== "object") return schema;
-
-  const result = Array.isArray(schema) ? [...schema] : { ...schema };
-
-
-  if (typeof result.type === "string") {
-    result.type = result.type.toLowerCase();
-  }
-
-  // Strip enumDescriptions — not supported by upstream APIs
-  delete result.enumDescriptions;
-
-
-  if (result.properties) {
-    const normalized = {};
-    for (const [key, val] of Object.entries(result.properties)) {
-      normalized[key] = normalizeSchemaTypes(val);
-    }
-    result.properties = normalized;
-  }
-
-  if (result.items) {
-    result.items = normalizeSchemaTypes(result.items);
   }
 
   return result;

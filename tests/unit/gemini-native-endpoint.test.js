@@ -257,4 +257,87 @@ describe("Gemini native v1beta endpoint", () => {
     expect(mocks.handleChat).toHaveBeenCalledTimes(1);
     expect(global.fetch).not.toHaveBeenCalled();
   });
+
+  describe("chat conversion", () => {
+    const post = (body, action = "generateContent") => {
+      const name = `gemini-3.8-flash:${action}`;
+      return POST(makeGeminiRequest(name, body), { params: Promise.resolve({ path: [name] }) });
+    };
+    const contents = [{ role: "user", parts: [{ text: "hi" }] }];
+    const completion = (message, finish_reason) => Response.json({ model: "m", choices: [{ message, finish_reason }] });
+    const toolCall = (id, name, args, index) => ({ index, id, type: "function", function: { name, arguments: args } });
+
+    function sseResponse(chunks, size) {
+      const bytes = new TextEncoder().encode(chunks.map((c) => `data: ${JSON.stringify(c)}\n\n`).join("") + "data: [DONE]\n\n");
+      return new Response(new ReadableStream({
+        start(controller) {
+          for (let i = 0; i < bytes.length; i += size) controller.enqueue(bytes.slice(i, i + size));
+          controller.close();
+        },
+      }));
+    }
+    const readSSE = async (response) => (await response.text()).split("\r\n\r\n").filter(Boolean).map((e) => JSON.parse(e.slice(6)));
+
+    it("forwards tools, images, tool results, thinking and schema", async () => {
+      await post({
+        contents: [
+          { role: "user", parts: [{ text: "look" }, { inlineData: { mimeType: "image/png", data: "AAAA" } }] },
+          { role: "model", parts: [{ functionCall: { id: "c1", name: "f", args: { a: 1 } } }] },
+          { role: "user", parts: [{ functionResponse: { id: "c1", name: "f", response: { ok: true } } }] },
+        ],
+        tools: [{ functionDeclarations: [{ name: "f", parameters: { type: "OBJECT" } }] }],
+        generationConfig: { maxOutputTokens: 100, thinkingConfig: { thinkingLevel: "low" }, responseMimeType: "application/json" },
+      });
+      const sent = await mocks.handleChat.mock.calls[0][0].json();
+      expect(sent).toMatchObject({
+        model: "gemini-3.8-flash", stream: false, max_tokens: 100,
+        thinkingConfig: { thinkingLevel: "low" }, response_format: { type: "json_object" },
+        tools: [{ type: "function", function: { name: "f" } }],
+      });
+      expect(sent.messages[0].content[1].image_url.url).toBe("data:image/png;base64,AAAA");
+      expect(sent.messages[1].tool_calls[0].id).toBe("c1");
+      expect(sent.messages[2]).toMatchObject({ role: "tool", tool_call_id: "c1" });
+    });
+
+    it("rejects cachedContent instead of dropping it", async () => {
+      const response = await post({ contents, cachedContent: "cachedContents/1" });
+      expect(response.status).toBe(400);
+      expect(mocks.handleChat).not.toHaveBeenCalled();
+    });
+
+    it("returns tool calls in JSON replies", async () => {
+      mocks.handleChat.mockResolvedValue(completion({ content: null, tool_calls: [toolCall("c1", "f", '{"a":1}'), toolCall("c2", "g", "")] }, "tool_calls"));
+      const { candidates } = await (await post({ contents })).json();
+      expect(candidates[0].content.parts).toEqual([
+        { functionCall: { id: "c1", name: "f", args: { a: 1 } } },
+        { functionCall: { id: "c2", name: "g", args: {} } },
+      ]);
+      expect(candidates[0].finishReason).toBe("STOP");
+    });
+
+    it("drops tool calls with malformed arguments and reports it", async () => {
+      mocks.handleChat.mockResolvedValue(completion({ content: null, tool_calls: [toolCall("c1", "f", '{"a":')] }, "tool_calls"));
+      const { candidates } = await (await post({ contents })).json();
+      expect(candidates[0]).toMatchObject({ content: { parts: [{ text: "" }] }, finishReason: "MALFORMED_FUNCTION_CALL" });
+    });
+
+    it.each([1, 7, 100000])("streams text and parallel tool calls with %i-byte network chunks", async (size) => {
+      const chunk = (delta, finish_reason = null) => ({ model: "m", choices: [{ delta, finish_reason }] });
+      mocks.handleChat.mockResolvedValue(sseResponse([
+        chunk({ content: "héllo" }),
+        chunk({ tool_calls: [toolCall("c1", "f", '{"a"', 0)] }),
+        chunk({ tool_calls: [toolCall("c2", "g", "{}", 1)] }),
+        chunk({ tool_calls: [{ index: 0, function: { arguments: ":1}" } }] }),
+        { ...chunk({}, "tool_calls"), usage: { prompt_tokens: 3, completion_tokens: 2, total_tokens: 5 } },
+      ], size));
+      const events = await readSSE(await post({ contents }, "streamGenerateContent"));
+      expect(events).toHaveLength(2);
+      expect(events[0].candidates[0].content.parts).toEqual([{ text: "héllo" }]);
+      expect(events[1].candidates[0]).toMatchObject({ finishReason: "STOP", content: { parts: [
+        { functionCall: { id: "c1", name: "f", args: { a: 1 } } },
+        { functionCall: { id: "c2", name: "g", args: {} } },
+      ] } });
+      expect(events[1].usageMetadata.totalTokenCount).toBe(5);
+    });
+  });
 });

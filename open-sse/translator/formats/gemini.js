@@ -359,6 +359,41 @@ function finalizeGeminiSchema(schema) {
   }
 }
 
+// Recursively convert Gemini schema types (OBJECT, STRING, etc.) to lowercase
+// and strip unsupported fields like enumDescriptions
+export function normalizeSchemaTypes(schema) {
+  if (!schema || typeof schema !== "object") return schema;
+
+  const result = Array.isArray(schema) ? [...schema] : { ...schema };
+
+
+  if (typeof result.type === "string") {
+    result.type = result.type.toLowerCase();
+  }
+
+  // Strip enumDescriptions — not supported by upstream APIs
+  delete result.enumDescriptions;
+
+
+  if (result.properties) {
+    const normalized = {};
+    for (const [key, val] of Object.entries(result.properties)) {
+      normalized[key] = normalizeSchemaTypes(val);
+    }
+    result.properties = normalized;
+  }
+
+  if (result.items) {
+    result.items = normalizeSchemaTypes(result.items);
+  }
+
+  if (Array.isArray(result.anyOf)) {
+    result.anyOf = result.anyOf.map(normalizeSchemaTypes);
+  }
+
+  return result;
+}
+
 export function cleanJSONSchemaForAntigravity(schema) {
   if (!isSchemaObject(schema)) return schema;
   mergeAllOf(schema);

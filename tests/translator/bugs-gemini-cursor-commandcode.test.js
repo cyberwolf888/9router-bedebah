@@ -29,6 +29,38 @@ describe("OpenAI → Gemini", () => {
   });
 });
 
+describe("OpenAI → Gemini output controls", () => {
+  const messages = [{ role: "user", content: "hi" }];
+  const tools = [{ type: "function", function: { name: "f", parameters: { type: "object", properties: { a: { type: "string" } } } } }];
+  const schema = { type: "object", properties: { a: { type: "string" } } };
+  const response_format = { type: "json_schema", json_schema: { name: "r", schema } };
+  const convert = (body, model = "gemini-3.8-flash") => translateRequest(FORMATS.OPENAI, FORMATS.GEMINI, model, { messages, ...body }, true, null, "gemini");
+
+  it("maps stop and response_format", () => {
+    expect(convert({ stop: "END", response_format }).generationConfig).toMatchObject({
+      stopSequences: ["END"], responseMimeType: "application/json", responseJsonSchema: schema,
+    });
+  });
+
+  it("omits JSON mode with tools on Gemini 2.x, which rejects the pair", () => {
+    expect(convert({ tools, response_format }, "gemini-2.5-flash").generationConfig.responseMimeType).toBeUndefined();
+    expect(convert({ tools, response_format }).generationConfig.responseMimeType).toBe("application/json");
+  });
+
+  it.each([
+    ["none", { mode: "NONE" }],
+    ["required", { mode: "ANY" }],
+    [{ type: "function", function: { name: "f" } }, { mode: "ANY", allowedFunctionNames: ["f"] }],
+  ])("maps tool_choice %j", (tool_choice, expected) => {
+    expect(convert({ tools, tool_choice }).toolConfig.functionCallingConfig).toEqual(expected);
+  });
+
+  it("leaves tool config unset for auto or without tools", () => {
+    expect(convert({ tools, tool_choice: "auto" }).toolConfig).toBeUndefined();
+    expect(convert({ tool_choice: "required" }).toolConfig).toBeUndefined();
+  });
+});
+
 describe("OpenAI → Cursor", () => {
   // openai-to-cursor.js:12-24 — image content fully dropped (text only)
   // KNOWN BUG

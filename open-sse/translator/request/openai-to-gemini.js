@@ -289,7 +289,37 @@ function openaiToGeminiBase(model, body, stream) {
 
 // OpenAI -> Gemini (standard API)
 export function openaiToGeminiRequest(model, body, stream, credentials = null) {
-  return openaiToGeminiBase(model, body, stream);
+  const result = openaiToGeminiBase(model, body, stream);
+  applyOutputControls(result, model, body);
+  return result;
+}
+
+// stop, response_format and tool_choice. Standard API only: the Cloud Code envelopes
+// (Gemini CLI, Antigravity) pin their own toolConfig and request shape.
+function applyOutputControls(result, model, body) {
+  const config = result.generationConfig;
+  const stop = [body.stop ?? []].flat();
+  if (stop.length > 0) config.stopSequences = stop;
+
+  // Gemini 1.x/2.x reject JSON output combined with function calling.
+  const format = body.response_format;
+  const allowJson = !result.tools || !/gemini-[12]\b/i.test(model);
+  if (allowJson && (format?.type === "json_object" || format?.type === "json_schema")) {
+    config.responseMimeType = "application/json";
+    if (format.json_schema?.schema) config.responseJsonSchema = format.json_schema.schema;
+  }
+
+  const choice = body.tool_choice;
+  if (!result.tools || !choice) return;
+  const name = choice.function?.name;
+  if (choice === "none") {
+    result.toolConfig = { functionCallingConfig: { mode: "NONE" } };
+  } else if (choice === "required" || name) {
+    result.toolConfig = { functionCallingConfig: {
+      mode: "ANY",
+      ...(name ? { allowedFunctionNames: [sanitizeGeminiFunctionName(name)] } : {}),
+    } };
+  }
 }
 
 // OpenAI -> Gemini CLI (Cloud Code Assist)

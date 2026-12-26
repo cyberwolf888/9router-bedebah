@@ -9,6 +9,7 @@ import { getSettings } from "@/lib/localDb";
 import { PROVIDER_MODELS } from "@/shared/constants/models";
 import { GEMINI_NATIVE_TTS_FETCH_TIMEOUT_MS } from "open-sse/config/runtimeConfig.js";
 import { initTranslators } from "open-sse/translator/index.js";
+import { geminiToOpenAIRequest } from "open-sse/translator/request/gemini-to-openai.js";
 import { getKeyAccessContext, enforceKeyAccessResolved } from "@/sse/services/keyAccess.js";
 
 let initialized = false;
@@ -94,8 +95,19 @@ export async function POST(request, { params }) {
     //   :generateContent       => stream: false (plain JSON)
     const stream = action === ":streamGenerateContent";
 
+    // Ignoring cachedContent would silently drop the context it holds.
+    if (body.cachedContent) {
+      return Response.json(
+        { error: { message: "cachedContent is not supported by this gateway; send the content inline", code: 400, status: "INVALID_ARGUMENT" } },
+        { status: 400 }
+      );
+    }
+
     // Convert Gemini request format to OpenAI/internal format
-    const convertedBody = convertGeminiToInternal(body, model, stream);
+    const convertedBody = geminiToOpenAIRequest(model, body, stream);
+    // The shared translator raises small limits when tools are present; keep the client's own.
+    const maxOutputTokens = body.generationConfig?.maxOutputTokens;
+    if (maxOutputTokens) convertedBody.max_tokens = maxOutputTokens;
 
     // Create new request with converted body
     const newRequest = new Request(request.url, {
@@ -370,45 +382,6 @@ async function forwardGeminiNativeRequest(request, body, model, action) {
   }
 }
 
-/**
- * Convert Gemini request format to OpenAI/internal format.
- *
- * @param {object} geminiBody  - parsed Gemini request body
- * @param {string} model       - resolved model string (e.g. "gemini-pro-high")
- * @param {boolean} stream     - whether to stream (from URL action)
- */
-function convertGeminiToInternal(geminiBody, model, stream) {
-  const messages = [];
-
-  // Convert system instruction
-  if (geminiBody.systemInstruction) {
-    const systemText = geminiBody.systemInstruction.parts
-      ?.map(p => p.text)
-      .join("\n") || "";
-    if (systemText) {
-      messages.push({ role: "system", content: systemText });
-    }
-  }
-
-  // Convert contents to messages
-  if (geminiBody.contents) {
-    for (const content of geminiBody.contents) {
-      const role = content.role === "model" ? "assistant" : "user";
-      const text = content.parts?.map(p => p.text).join("\n") || "";
-      messages.push({ role, content: text });
-    }
-  }
-
-  return {
-    model,
-    messages,
-    stream,
-    max_tokens: geminiBody.generationConfig?.maxOutputTokens,
-    temperature: geminiBody.generationConfig?.temperature,
-    top_p: geminiBody.generationConfig?.topP,
-  };
-}
-
 /** Map OpenAI finish_reason => Gemini finishReason */
 const FINISH_REASON_MAP = {
   stop: "STOP",
@@ -416,6 +389,28 @@ const FINISH_REASON_MAP = {
   tool_calls: "STOP",
   content_filter: "SAFETY",
 };
+
+/**
+ * Convert complete OpenAI tool calls into Gemini functionCall parts. Calls whose arguments
+ * are not valid JSON (usually truncated) are dropped so clients never run them with wrong args.
+ */
+function toolCallsToGeminiParts(toolCalls) {
+  const parts = [];
+  let malformed = false;
+  for (const { id, function: fn } of toolCalls) {
+    try {
+      parts.push({ functionCall: { ...(id ? { id } : {}), name: fn.name, args: JSON.parse(fn.arguments || "{}") } });
+    } catch {
+      malformed = true;
+    }
+  }
+  return { parts, malformed };
+}
+
+function toGeminiFinishReason(finishReason, malformed) {
+  if (malformed && finishReason !== "length") return "MALFORMED_FUNCTION_CALL";
+  return FINISH_REASON_MAP[finishReason] || "STOP";
+}
 
 /**
  * Transform an OpenAI SSE stream into a Gemini SSE stream.
@@ -437,79 +432,106 @@ function transformOpenAISSEToGeminiSSE(upstreamResponse, model) {
 
   const decoder = new TextDecoder();
   const encoder = new TextEncoder();
+  const toolCalls = new Map();
+  let buffer = "";
+
+  const processLines = (lines, controller) => {
+    for (const line of lines) {
+      if (!line.startsWith("data:")) continue;
+
+      const data = line.slice(5).trim();
+
+      // Drop empty lines and the OpenAI [DONE] sentinel.
+      // Gemini SSE ends by stream close, no sentinel needed.
+      if (!data || data === "[DONE]") continue;
+
+      let parsed;
+      try {
+        parsed = JSON.parse(data);
+      } catch {
+        continue;
+      }
+
+      const choice = parsed.choices?.[0];
+      if (!choice) continue;
+
+      const delta = choice.delta || {};
+
+      const parts = [];
+      if (delta.reasoning_content) {
+        parts.push({ text: delta.reasoning_content, thought: true });
+      }
+      if (delta.content) {
+        parts.push({ text: delta.content });
+      }
+
+      // Tool arguments arrive in fragments; Gemini clients expect each call whole.
+      for (const tc of delta.tool_calls || []) {
+        const index = tc.index ?? 0;
+        const call = toolCalls.get(index) || { id: "", function: { name: "", arguments: "" } };
+        if (tc.id) call.id = tc.id;
+        if (tc.function?.name) call.function.name += tc.function.name;
+        if (tc.function?.arguments) call.function.arguments += tc.function.arguments;
+        toolCalls.set(index, call);
+      }
+
+      let malformed = false;
+      if (choice.finish_reason) {
+        const converted = toolCallsToGeminiParts(toolCalls.values());
+        parts.push(...converted.parts);
+        malformed = converted.malformed;
+        toolCalls.clear();
+      }
+
+      // Skip pure role-only deltas with no content and no finish signal
+      if (parts.length === 0 && !choice.finish_reason) continue;
+
+      const candidate = {
+        content: {
+          role: "model",
+          parts: parts.length > 0 ? parts : [{ text: "" }],
+        },
+        index: 0,
+      };
+
+      if (choice.finish_reason) {
+        candidate.finishReason = toGeminiFinishReason(choice.finish_reason, malformed);
+      }
+
+      const geminiChunk = { candidates: [candidate] };
+
+      // Attach usage + modelVersion on the final chunk (when finish_reason is set)
+      if (choice.finish_reason && parsed.usage) {
+        geminiChunk.usageMetadata = {
+          promptTokenCount: parsed.usage.prompt_tokens || 0,
+          candidatesTokenCount: parsed.usage.completion_tokens || 0,
+          totalTokenCount: parsed.usage.total_tokens || 0,
+        };
+        const reasoningTokens =
+          parsed.usage.completion_tokens_details?.reasoning_tokens;
+        if (reasoningTokens) {
+          geminiChunk.usageMetadata.thoughtsTokenCount = reasoningTokens;
+        }
+        geminiChunk.modelVersion = parsed.model || model;
+      }
+
+      controller.enqueue(
+        encoder.encode("data: " + JSON.stringify(geminiChunk) + "\r\n\r\n")
+      );
+    }
+  };
 
   const transformStream = new TransformStream({
     transform(chunk, controller) {
-      const text = decoder.decode(chunk, { stream: true });
-      const lines = text.split("\n");
-
-      for (const line of lines) {
-        if (!line.startsWith("data:")) continue;
-
-        const data = line.slice(5).trim();
-
-        // Drop empty lines and the OpenAI [DONE] sentinel.
-        // Gemini SSE ends by stream close, no sentinel needed.
-        if (!data || data === "[DONE]") continue;
-
-        let parsed;
-        try {
-          parsed = JSON.parse(data);
-        } catch {
-          continue;
-        }
-
-        const choice = parsed.choices?.[0];
-        if (!choice) continue;
-
-        const delta = choice.delta || {};
-
-        const parts = [];
-        if (delta.reasoning_content) {
-          parts.push({ text: delta.reasoning_content, thought: true });
-        }
-        if (delta.content) {
-          parts.push({ text: delta.content });
-        }
-
-        // Skip pure role-only deltas with no content and no finish signal
-        if (parts.length === 0 && !choice.finish_reason) continue;
-
-        const candidate = {
-          content: {
-            role: "model",
-            parts: parts.length > 0 ? parts : [{ text: "" }],
-          },
-          index: 0,
-        };
-
-        if (choice.finish_reason) {
-          candidate.finishReason = FINISH_REASON_MAP[choice.finish_reason] || "STOP";
-        }
-
-        const geminiChunk = { candidates: [candidate] };
-
-        // Attach usage + modelVersion on the final chunk (when finish_reason is set)
-        if (choice.finish_reason && parsed.usage) {
-          geminiChunk.usageMetadata = {
-            promptTokenCount: parsed.usage.prompt_tokens || 0,
-            candidatesTokenCount: parsed.usage.completion_tokens || 0,
-            totalTokenCount: parsed.usage.total_tokens || 0,
-          };
-          const reasoningTokens =
-            parsed.usage.completion_tokens_details?.reasoning_tokens;
-          if (reasoningTokens) {
-            geminiChunk.usageMetadata.thoughtsTokenCount = reasoningTokens;
-          }
-          geminiChunk.modelVersion = parsed.model || model;
-        }
-
-        controller.enqueue(
-          encoder.encode("data: " + JSON.stringify(geminiChunk) + "\r\n\r\n")
-        );
-      }
+      // A network chunk can end mid-line; keep the tail for the next one.
+      buffer += decoder.decode(chunk, { stream: true });
+      const lines = buffer.split("\n");
+      buffer = lines.pop();
+      processLines(lines, controller);
     },
-    // No flush() needed: Gemini SSE ends by stream close, not a sentinel
+    flush(controller) {
+      processLines([buffer + decoder.decode()], controller);
+    },
   });
 
   return new Response(upstreamResponse.body.pipeThrough(transformStream), {
@@ -558,9 +580,13 @@ async function convertOpenAIResponseToGemini(response, model) {
   if (message.reasoning_content) {
     parts.push({ text: message.reasoning_content, thought: true });
   }
-  parts.push({ text: message.content || "" });
+  const converted = toolCallsToGeminiParts(message.tool_calls || []);
+  if (message.content || converted.parts.length === 0) {
+    parts.push({ text: message.content || "" });
+  }
+  parts.push(...converted.parts);
 
-  const finishReason = FINISH_REASON_MAP[finish_reason] || "STOP";
+  const finishReason = toGeminiFinishReason(finish_reason, converted.malformed);
 
   const geminiResponse = {
     candidates: [

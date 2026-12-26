@@ -65,3 +65,67 @@ describe("Gemini request tool results (#2393)", () => {
     expect(convert([])).toEqual([]);
   });
 });
+
+describe("Gemini request fields", () => {
+  const request = (body, model = "gemini/gemini-3.8-flash") => geminiToOpenAIRequest(model, { contents: [{ parts: [{ text: "hi" }] }], ...body }, false);
+  const tools = [{ functionDeclarations: [
+    { name: "a", parameters: { type: "OBJECT", properties: { x: { anyOf: [{ type: "STRING" }] } } } },
+    { name: "b", parametersJsonSchema: { type: "object", properties: { y: { type: "integer" } } } },
+  ] }];
+
+  it("treats a missing role as user", () => {
+    expect(request({}).messages).toEqual([{ role: "user", content: "hi" }]);
+  });
+
+  it("pairs repeated id-less calls with their responses across turns", () => {
+    const call = (n) => ({ functionCall: { name: "read", args: { n } } });
+    const { messages } = request({ contents: [
+      { role: "model", parts: [call(1), call(2)] },
+      { role: "user", parts: [response("read", "r1"), response("read", "r2")] },
+      { role: "model", parts: [call(3)] },
+      { role: "user", parts: [response("read", "r3")] },
+    ] });
+    const callIds = messages.flatMap((m) => m.tool_calls || []).map((tc) => tc.id);
+    expect(new Set(callIds).size).toBe(3);
+    expect(messages.filter((m) => m.role === "tool").map((m) => m.tool_call_id)).toEqual(callIds);
+  });
+
+  it("does not replay thought summaries as assistant text", () => {
+    const { messages } = request({ contents: [{ role: "model", parts: [{ text: "hmm", thought: true }, { text: "answer" }] }] });
+    expect(messages).toEqual([{ role: "assistant", content: "answer" }]);
+  });
+
+  it("maps generation config", () => {
+    expect(request({ generationConfig: {
+      topK: 5, stopSequences: ["END"], thinkingConfig: { thinkingBudget: 100 },
+      responseMimeType: "application/json", responseSchema: { type: "OBJECT", properties: { x: { type: "STRING" } } },
+    } })).toMatchObject({
+      top_k: 5, stop: ["END"], thinkingConfig: { thinkingBudget: 100 },
+      response_format: { type: "json_schema", json_schema: { schema: { type: "object", properties: { x: { type: "string" } } } } },
+    });
+    expect(request({ generationConfig: { responseMimeType: "application/json" } }).response_format).toEqual({ type: "json_object" });
+  });
+
+  it("omits fields other upstreams reject or cannot map", () => {
+    const out = request({ generationConfig: { topK: 5, thinkingConfig: { includeThoughts: true } }, tools: [{ googleSearch: {} }] }, "openai/gpt-5");
+    for (const key of ["top_k", "thinkingConfig", "tools", "tool_choice"]) expect(out).not.toHaveProperty(key);
+  });
+
+  it("maps both tool schema fields", () => {
+    expect(request({ tools }).tools.map((t) => t.function.parameters)).toEqual([
+      { type: "object", properties: { x: { anyOf: [{ type: "string" }] } } },
+      { type: "object", properties: { y: { type: "integer" } } },
+    ]);
+  });
+
+  it.each([
+    ["NONE", undefined, "none", 2],
+    ["AUTO", undefined, "auto", 2],
+    ["ANY", undefined, "required", 2],
+    ["ANY", ["b"], { type: "function", function: { name: "b" } }, 1],
+  ])("maps tool mode %s %j", (mode, allowedFunctionNames, expected, count) => {
+    const out = request({ tools, toolConfig: { functionCallingConfig: { mode, allowedFunctionNames } } });
+    expect(out.tool_choice).toEqual(expected);
+    expect(out.tools).toHaveLength(count);
+  });
+});
