@@ -57,11 +57,68 @@ export function buildSystemoneUrl(override, cfg) {
   return host + path;
 }
 
+const GEMINI_DECISIONS_FORMAT = "gemini-decisions";
+
+// Gemini reads objects as content blocks, so structured values go as JSON text.
+const asText = (value) => (value === undefined || typeof value === "string" ? value : JSON.stringify(value));
+
+function toGeminiQuestion(question) {
+  if (!isPlainObject(question)) return question;
+  const { criteria, ...rest } = question;
+  const out = { ...rest, instructions: asText(question.instructions) };
+  if (criteria === undefined || criteria === null) return out;
+  if (Array.isArray(criteria)) {
+    out.criteria = criteria.map(asText);
+  } else if (question.type === "noul" && isPlainObject(criteria)) {
+    const { true: yes, false: no, ...others } = criteria;
+    out.criteria = { ...others };
+    if (yes !== undefined && yes !== null) out.criteria.true_description = asText(yes);
+    if (no !== undefined && no !== null) out.criteria.false_description = asText(no);
+  } else if (isPlainObject(criteria)) {
+    out.criteria = Object.fromEntries(Object.entries(criteria).map(([key, value]) => [key, asText(value ?? "")]));
+  } else {
+    out.criteria = criteria;
+  }
+  return out;
+}
+
+// System One request -> Gemini Decisions API request.
+function toGeminiDecisions({ state, questions, ...rest }) {
+  return {
+    ...rest,
+    input: asText(state),
+    questions: Object.fromEntries(Object.entries(questions || {}).map(([key, q]) => [key, toGeminiQuestion(q)])),
+  };
+}
+
+// Gemini reports the top probability; System One rescales it so an even split is 0.
+function toSystemoneAnswer(answer) {
+  if (answer?.type !== "choice" || !isPlainObject(answer.probabilities)) return answer;
+  const values = Object.values(answer.probabilities);
+  if (values.length < 2) return answer;
+  const even = 1 / values.length;
+  return { ...answer, confidence: Math.max(0, (Math.max(...values) - even) / (1 - even)) };
+}
+
+// Gemini Decisions API response -> System One response.
+function fromGeminiDecisions(response, model) {
+  if (!isPlainObject(response?.answers)) return null;
+  return {
+    model,
+    answers: Object.fromEntries(Object.entries(response.answers).map(([key, a]) => [key, toSystemoneAnswer(a)])),
+    usage: {
+      input_tokens: response.usage?.total_input_tokens || 0,
+      output_tokens: response.usage?.total_output_tokens || 0,
+    },
+  };
+}
+
 /**
  * Core System One (Jev) handler — native decision payload pass-through.
  * URL/headers come from the registry's systemoneConfig; body and JSON response
  * are forwarded untouched (decision models have no chat translation layer), except that
- * Cloudflare's { result } envelope is unwrapped.
+ * Cloudflare's { result } envelope is unwrapped and the Gemini Decisions API is
+ * converted to and from the System One shape.
  *
  * @returns {Promise<{ success: boolean, response: Response, usage?: object, status?: number, error?: string }>}
  */
@@ -104,9 +161,11 @@ export async function handleSystemoneCore({
 
   // noAuth free lanes carry accessToken "public" from the credential stub.
   const token = credentials?.apiKey || credentials?.accessToken;
+  const isGemini = cfg?.format === GEMINI_DECISIONS_FORMAT;
+  const authHeaders = isGemini ? { "x-goog-api-key": token } : { Authorization: `Bearer ${token}` };
   const headers = {
     "Content-Type": "application/json",
-    ...(token ? { Authorization: `Bearer ${token}` } : {}),
+    ...(token ? authHeaders : {}),
     ...(cfg.headers || {}),
     // Zen lanes expect the official client session header; other providers don't need it.
     ...(OPENCODE_PROVIDERS.has(provider) ? { "x-opencode-session": generateSessionId() } : {}),
@@ -115,7 +174,8 @@ export async function handleSystemoneCore({
   const customSelector = typeof customUpstreamModelId === "string" && customUpstreamModelId.trim()
     ? customUpstreamModelId.trim()
     : null;
-  const requestBody = { ...body, model: customSelector || getModelUpstreamId(provider, model) || model };
+  const upstreamModel = customSelector || getModelUpstreamId(provider, model) || model;
+  const requestBody = { ...(isGemini ? toGeminiDecisions(body) : body), model: upstreamModel };
 
   log?.debug?.("SYSTEMONE", `${provider.toUpperCase()} | ${model}`);
 
@@ -153,6 +213,12 @@ export async function handleSystemoneCore({
   // Callers speak System One, so hand them the inner result like any other provider's.
   if (responseBody?.result?.answers && !responseBody.answers) {
     responseBody = responseBody.result;
+  }
+  if (isGemini) {
+    responseBody = fromGeminiDecisions(responseBody, upstreamModel);
+    if (!responseBody) {
+      return createErrorResult(HTTP_STATUS.BAD_GATEWAY, `Response from ${provider} has no answers`);
+    }
   }
 
   if (onRequestSuccess) await onRequestSuccess();
