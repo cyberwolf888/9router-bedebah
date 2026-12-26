@@ -21,6 +21,11 @@
 
 </div>
 
+> [!NOTE]
+> **This is not an original project.** It is a fork of [decolua/9router](https://github.com/decolua/9router), and credit for 9Router goes to its authors and contributors. This fork only adds improvements in several areas, listed in [What's New in This Fork](#-whats-new-in-this-fork).
+>
+> The badges, npm package, published Docker images and website linked in this README belong to the upstream project and do not include this fork's changes.
+
 ---
 
 ## 🤔 Why 9Router?
@@ -35,11 +40,28 @@
 
 **9Router solves this:**
 
-- ✅ **RTK Token Saver** - Auto-compress tool_result content, save 20-40% tokens per request
+- ✅ **RTK Token Saver** - Compress tool_result content, save 20-40% tokens per request (opt-in)
 - ✅ **Maximize subscriptions** - Track quota, use every bit before reset
 - ✅ **Auto fallback** - Subscription → Cheap → Free, zero downtime
 - ✅ **Multi-account** - Round-robin between accounts per provider
 - ✅ **Universal** - Works with Claude Code, Codex, Cursor, Cline, any CLI tool
+
+---
+
+## 🆕 What's New in This Fork
+
+Improvements on top of upstream [decolua/9router](https://github.com/decolua/9router) v0.6.5:
+
+- **Gemini `/v1beta` endpoint** - Supports tools, tool results, images, thinking settings, JSON schemas and stop sequences. Requests with `cachedContent` return a 400 error.
+- **Gemini Decision models** - Ask yes/no, choice and score questions through `/v1/systemone`. See [API Reference](#-api-reference).
+- **Gemini images** - Updated built-in models, and the dashboard example lists the models available from Google. Replace retired model IDs in your combos and clients.
+- **Gemini system messages** - Every system and developer message is kept, not only the last system message.
+- **Accurate Claude usage** - Cached tokens are no longer counted twice in streamed OpenAI-format replies. Existing history is not corrected.
+- **Token savers are opt-in** - All are off by default, including RTK. Turn them on in Dashboard → Token Saver.
+- **Fewer distractions** - No CLI update check and no promo links in the sidebar.
+- **`npm run rebuild`** - Builds and starts the production server in one command.
+
+Full history: [CHANGELOG.md](CHANGELOG.md)
 
 ---
 
@@ -99,13 +121,15 @@ Claude Code/Codex/OpenClaw/Cursor/Cline Settings:
 
 **Alternative: run from source (this repository):**
 
-This repository package is private (`9router-app`), so source/Docker execution is the expected local development path.
+Prefer containers? See [Build with Docker](#build-with-docker).
 
 ```bash
 cp .env.example .env
 npm install
-PORT=20128 NEXT_PUBLIC_BASE_URL=http://localhost:20128 npm run dev
+NEXT_PUBLIC_BASE_URL=http://localhost:20128 npm run dev -- --port 20128
 ```
+
+The npm scripts use port `20127` unless you pass `--port`. Setting `PORT` alone does not change it.
 
 Production mode:
 
@@ -126,7 +150,7 @@ npm run build
 sudo swapoff /swapfile_temp
 sudo rm /swapfile_temp
 
-PORT=20128 HOSTNAME=0.0.0.0 NEXT_PUBLIC_BASE_URL=http://localhost:20128 npm run start
+NEXT_PUBLIC_BASE_URL=http://localhost:20128 npm run start -- --port 20128
 ```
 
 Default URLs:
@@ -564,7 +588,6 @@ Tool outputs (`git diff`, `grep`, `find`, `ls`, `tree`, log dumps...) often eat 
 - **Auto-detect:** RTK peeks the first 1KB of each `tool_result` and picks the right filter.
 - **Safe by design:** If a filter fails, throws, or makes output bigger, RTK silently keeps the original text. Errors never break your request.
 - **Universal:** Works across all formats (OpenAI, Claude, Gemini, Cursor, Kiro, OpenAI Responses) because it runs **before** any format translation.
-- **Default ON:** Toggle anytime in Dashboard → Endpoint settings.
 
 ```
 Without RTK: 47K tokens sent to LLM
@@ -586,7 +609,7 @@ pip install "headroom-ai[proxy]"
 headroom proxy --port 8787
 ```
 
-Enable in Dashboard → Endpoint → Token Saver → Headroom. Default URL: `http://localhost:8787`.
+Enable in Dashboard → Token Saver → Headroom. Default URL: `http://localhost:8787`.
 
 Docker examples:
 
@@ -613,7 +636,7 @@ Without Ponytail: verbose code, extra abstractions, "just in case" scaffolding
 With Ponytail:    shortest working diff, no unrequested abstractions, fewer tokens
 ```
 
-Never trades away: input validation, error handling that prevents data loss, security, accessibility, or anything explicitly requested. Enable in Dashboard → Endpoint → Ponytail. Stacks with Caveman (output terseness) and RTK (input compression).
+Never trades away: input validation, error handling that prevents data loss, security, accessibility, or anything explicitly requested. Enable in Dashboard → Token Saver → Ponytail. Stacks with Caveman (output terseness) and RTK (input compression).
 
 ### 🎯 Smart 3-Tier Fallback
 
@@ -1251,8 +1274,8 @@ Model: cc/claude-opus-4-7
 
 ```bash
 # Clone and install
-git clone https://github.com/decolua/9router.git
-cd 9router
+git clone https://github.com/cyberwolf888/9router-bedebah.git
+cd 9router-bedebah
 npm install
 npm run build
 
@@ -1260,8 +1283,6 @@ npm run build
 export JWT_SECRET="your-secure-secret-change-this"
 export INITIAL_PASSWORD="your-password"
 export DATA_DIR="/var/lib/9router"
-export PORT="20128"
-export HOSTNAME="0.0.0.0"
 export NODE_ENV="production"
 export NEXT_PUBLIC_BASE_URL="http://localhost:20128"
 export NEXT_PUBLIC_CLOUD_URL="https://9router.com"
@@ -1269,11 +1290,11 @@ export API_KEY_SECRET="endpoint-proxy-api-key-secret"
 export MACHINE_ID_SALT="endpoint-proxy-salt"
 
 # Start
-npm run start
+npm run start -- --port 20128
 
 # Or use PM2
 npm install -g pm2
-pm2 start npm --name 9router -- start
+pm2 start npm --name 9router -- run start -- --port 20128
 pm2 save
 pm2 startup
 ```
@@ -1298,15 +1319,74 @@ docker run -d \
 
 → Open http://localhost:20128
 
-**Build from source (dev):**
+The published image is the upstream release. To run the code in this checkout, build it yourself.
+
+#### Build with Docker
+
+Requires Docker with BuildKit (the default in current versions). Run these commands from the repository root, where the `Dockerfile` is.
+
+**1. Create the config:**
 
 ```bash
-git clone https://github.com/decolua/9router.git
-cd 9router/app
-docker build -t 9router .
-docker run -d --name 9router -p 20128:20128 \
-  -v "$HOME/.9router:/app/data" -e DATA_DIR=/app/data 9router
+cp .env.example .env   # skip if you already have a .env
 ```
+
+Edit `.env` and change `JWT_SECRET`, `INITIAL_PASSWORD`, `API_KEY_SECRET` and `MACHINE_ID_SALT`.
+
+**2. Build the image:**
+
+```bash
+docker build -t 9router:local .
+```
+
+**3. Run it:**
+
+```bash
+docker run -d \
+  --name 9router \
+  --restart unless-stopped \
+  -p 20128:20128 \
+  --env-file .env \
+  -e DATA_DIR=/app/data \
+  -e PORT=20128 \
+  -v "$HOME/.9router:/app/data" \
+  9router:local
+```
+
+Keep `-e DATA_DIR=/app/data`. It overrides the `DATA_DIR` in `.env`, which would otherwise store data outside the volume and lose it when the container is removed.
+
+This port is reachable from your network. For local access only, use `-p 127.0.0.1:20128:20128`.
+
+**4. Check it:**
+
+```bash
+curl http://localhost:20128/api/health
+```
+
+**Rebuild after code changes:** your data stays in `$HOME/.9router`.
+
+```bash
+docker build -t 9router:local .
+docker rm -f 9router
+# then repeat the run command from step 3
+```
+
+**Build with Docker Compose:** `docker-compose.yml` uses the published image and also starts Headroom. To build from source instead, create `docker-compose.override.yml`:
+
+```yaml
+services:
+  9router:
+    build: .
+    image: 9router:local
+```
+
+```bash
+docker compose up -d --build
+```
+
+Compose stores data in the `9router-data` volume, not in `$HOME/.9router`.
+
+For package mirrors, Headroom setup and image publishing, see [DOCKER.md](DOCKER.md).
 
 **Container defaults:**
 
@@ -1319,10 +1399,10 @@ docker run -d --name 9router -p 20128:20128 \
 docker logs -f 9router
 docker restart 9router
 docker stop 9router && docker rm 9router
-docker pull decolua/9router:latest   # update to latest
+docker pull decolua/9router:latest   # update the published image
 ```
 
-**Data persistence:** `$HOME/.9router/db/data.sqlite` on host ↔ `/app/data/db/data.sqlite` in container.
+**Data persistence (`docker run`):** `$HOME/.9router/db/data.sqlite` on host ↔ `/app/data/db/data.sqlite` in container.
 
 ### Environment Variables
 
@@ -1358,7 +1438,7 @@ Notes:
 - Main app state: `${DATA_DIR}/db/data.sqlite` (SQLite — providers, combos, aliases, keys, settings, usage history)
 - Auto backups: `${DATA_DIR}/db/backups/`
 - Optional request/translator logs: `<repo>/logs/...` when `ENABLE_REQUEST_LOGS=true`
-- Both `${DATA_DIR}` and `~/.9router` resolve to the same location in a Docker container — the symlink `/root/.9router -> /app/data` is created at build time.
+- In Docker, mount a volume at `/app/data` and keep `DATA_DIR=/app/data` so this data survives container removal
 
 </details>
 
@@ -1467,7 +1547,8 @@ Notes:
 
 **Dashboard opens on wrong port**
 
-- Set `PORT=20128` and `NEXT_PUBLIC_BASE_URL=http://localhost:20128`
+- From source: `npm run start -- --port 20128` (the npm scripts default to `20127` and ignore `PORT`)
+- Docker: change the host side of the mapping, for example `-p 8080:20128`
 
 **First login not working**
 
@@ -1517,6 +1598,34 @@ Authorization: Bearer your-api-key
 
 → Returns all models + combos in OpenAI format
 ```
+
+### Gemini Format
+
+```bash
+curl "http://localhost:20128/v1beta/models/gemini/gemini-3.5-flash-lite:generateContent" \
+  -H "x-goog-api-key: your-api-key" \
+  -H "Content-Type: application/json" \
+  -d '{"contents":[{"role":"user","parts":[{"text":"Hello"}]}]}'
+```
+
+Use `:streamGenerateContent?alt=sse` for streaming.
+
+### System One (Decisions)
+
+```bash
+curl http://localhost:20128/v1/systemone \
+  -H "Authorization: Bearer your-api-key" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "model": "gemini/gemini-decision-2",
+    "state": "Win a free phone! Click here.",
+    "questions": {
+      "spam": { "type": "noul", "instructions": "Is this message spam?" }
+    }
+  }'
+```
+
+`noul` is the yes/no question type. The answer is a score from 0 to 1.
 
 ## 📧 Support
 
