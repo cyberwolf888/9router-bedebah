@@ -35,16 +35,20 @@ export function claudeToOpenAIResponse(chunk, state) {
         const inputTokens = typeof startUsage.input_tokens === "number" ? startUsage.input_tokens : 0;
         const cacheReadTokens = typeof startUsage.cache_read_input_tokens === "number" ? startUsage.cache_read_input_tokens : 0;
         const cacheCreationTokens = typeof startUsage.cache_creation_input_tokens === "number" ? startUsage.cache_creation_input_tokens : 0;
+        const cacheCreation1hTokens = startUsage.cache_creation?.ephemeral_1h_input_tokens || 0;
         const promptTokens = inputTokens + cacheReadTokens + cacheCreationTokens;
         state.usage = {
           prompt_tokens: promptTokens,
           completion_tokens: 0,
           total_tokens: promptTokens,
           input_tokens: inputTokens,
-          output_tokens: 0
+          output_tokens: 0,
+          // Marks prompt_tokens as cache-inclusive so canonicalizeUsage doesn't add cache again.
+          cached_tokens: cacheReadTokens
         };
         if (cacheReadTokens > 0) state.usage.cache_read_input_tokens = cacheReadTokens;
         if (cacheCreationTokens > 0) state.usage.cache_creation_input_tokens = cacheCreationTokens;
+        if (cacheCreation1hTokens > 0) state.usage.cache_creation_1h_input_tokens = cacheCreation1hTokens;
       }
       results.push(createChunk(state, { role: ROLE.ASSISTANT }));
       break;
@@ -139,6 +143,7 @@ export function claudeToOpenAIResponse(chunk, state) {
         const outputTokens = typeof chunk.usage.output_tokens === "number" ? chunk.usage.output_tokens : 0;
         const cacheReadTokens = typeof chunk.usage.cache_read_input_tokens === "number" ? chunk.usage.cache_read_input_tokens : (prev.cache_read_input_tokens || 0);
         const cacheCreationTokens = typeof chunk.usage.cache_creation_input_tokens === "number" ? chunk.usage.cache_creation_input_tokens : (prev.cache_creation_input_tokens || 0);
+        const cacheCreation1hTokens = chunk.usage.cache_creation?.ephemeral_1h_input_tokens ?? prev.cache_creation_1h_input_tokens ?? 0;
 
         // prompt_tokens = input_tokens + cache_read + cache_creation (all prompt-side tokens)
         const promptTokens = inputTokens + cacheReadTokens + cacheCreationTokens;
@@ -148,11 +153,13 @@ export function claudeToOpenAIResponse(chunk, state) {
           completion_tokens: outputTokens,
           total_tokens: promptTokens + outputTokens,
           input_tokens: inputTokens,
-          output_tokens: outputTokens
+          output_tokens: outputTokens,
+          cached_tokens: cacheReadTokens
         };
 
         if (cacheReadTokens > 0) state.usage.cache_read_input_tokens = cacheReadTokens;
         if (cacheCreationTokens > 0) state.usage.cache_creation_input_tokens = cacheCreationTokens;
+        if (cacheCreation1hTokens > 0) state.usage.cache_creation_1h_input_tokens = cacheCreation1hTokens;
       }
 
       if (chunk.delta?.stop_reason) {

@@ -9,6 +9,9 @@
 - **Gemini web search** now defaults to `gemini-3.5-flash-lite` because `gemini-2.5-flash` is deprecated.
 - **Image provider pages** no longer show web search settings in the Image Config card.
 
+## Fixes
+- **Claude usage** no longer counts cached tokens twice for streamed replies in OpenAI format, so new prompt totals and costs will be lower. 1-hour cache writes now use their own rate. Existing usage history is not corrected.
+
 # v0.6.5 (2026-12-22)
 
 ## Features

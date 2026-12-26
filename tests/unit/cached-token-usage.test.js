@@ -2,6 +2,8 @@ import { describe, it, expect } from "vitest";
 import { canonicalizeUsage, extractUsage, mergeUsage } from "../../open-sse/utils/usageTracking.js";
 import { calculateCostFromTokens } from "../../open-sse/providers/pricing.js";
 import { buildUsage, toOpenAIUsage } from "../../open-sse/translator/concerns/usage.js";
+import { FORMATS } from "../../open-sse/translator/formats.js";
+import { createSSETransformStreamWithLogger } from "../../open-sse/utils/stream.js";
 
 // Canonical convention (single source of truth for storage + cost):
 //   prompt_tokens             = total input INCLUDING cache read + cache creation
@@ -173,6 +175,48 @@ describe("Anthropic streaming usage (message_start carries cache, message_delta 
     expect(merged.prompt_tokens).toBe(100);
     expect(merged.cache_read_input_tokens).toBe(200);
     expect(merged.completion_tokens).toBe(50);
+  });
+});
+
+describe("Claude stream translated to OpenAI (usage saved by onStreamComplete)", () => {
+  async function savedUsage(startUsage) {
+    let saved;
+    const events = [
+      { type: "message_start", message: { id: "m", model: "claude-opus-5-5", usage: { output_tokens: 1, ...startUsage } } },
+      { type: "content_block_start", index: 0, content_block: { type: "text", text: "" } },
+      { type: "content_block_delta", index: 0, delta: { type: "text_delta", text: "hi" } },
+      { type: "content_block_stop", index: 0 },
+      { type: "message_delta", delta: { stop_reason: "end_turn" }, usage: { output_tokens: 5 } },
+      { type: "message_stop" },
+    ];
+    const sse = events.map((e) => `event: ${e.type}\ndata: ${JSON.stringify(e)}\n\n`).join("");
+    const stream = new Response(sse).body.pipeThrough(createSSETransformStreamWithLogger(
+      FORMATS.CLAUDE, FORMATS.OPENAI, "claude", null, null, "claude-opus-5-5", null, {},
+      (_content, usage) => { saved = usage; },
+    ));
+    await new Response(stream).text();
+    return canonicalizeUsage(saved);
+  }
+
+  it("counts cache read and creation once and keeps the 1h share", async () => {
+    const out = await savedUsage({
+      input_tokens: 2, cache_read_input_tokens: 100, cache_creation_input_tokens: 10,
+      cache_creation: { ephemeral_1h_input_tokens: 10 },
+    });
+    expect(out).toMatchObject({
+      prompt_tokens: 112, completion_tokens: 5, total_tokens: 117,
+      cached_tokens: 100, cache_creation_input_tokens: 10, cache_creation_1h_input_tokens: 10,
+    });
+  });
+
+  it("counts a first cache write once", async () => {
+    const out = await savedUsage({ input_tokens: 2, cache_creation_input_tokens: 10 });
+    expect(out).toMatchObject({ prompt_tokens: 12, cached_tokens: 0, cache_creation_input_tokens: 10 });
+  });
+
+  it("leaves uncached usage unchanged", async () => {
+    const out = await savedUsage({ input_tokens: 20 });
+    expect(out).toMatchObject({ prompt_tokens: 20, cached_tokens: 0, cache_creation_input_tokens: 0 });
   });
 });
 
