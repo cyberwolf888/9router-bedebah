@@ -9,17 +9,23 @@ const O2C = (body) => translateRequest(FORMATS.OPENAI, FORMATS.CURSOR, "m", body
 const O2CC = (body) => translateRequest(FORMATS.OPENAI, FORMATS.COMMANDCODE, "m", body, true, null, "commandcode");
 
 describe("OpenAI → Gemini", () => {
-  // openai-to-gemini.js:92-96 — each system message overwrites systemInstruction → only last kept
-  // KNOWN BUG
-  it.fails("multiple system messages are all kept", () => {
-    const out = O2G({
+  it.each([FORMATS.GEMINI, FORMATS.GEMINI_CLI, FORMATS.ANTIGRAVITY, FORMATS.VERTEX])("keeps every system and developer message in order for %s", (target) => {
+    const out = translateRequest(FORMATS.OPENAI, target, "gemini-3.8-flash", {
       messages: [
         { role: "system", content: "RULE_ONE" },
-        { role: "system", content: "RULE_TWO" },
+        { role: "developer", content: [{ type: "text", text: "RULE_TWO" }] },
         { role: "user", content: "hi" },
+        { role: "system", content: "RULE_THREE" },
       ],
-    });
-    expect(JSON.stringify(out.systemInstruction), "earlier system lost").toContain("RULE_ONE");
+    }, true, { projectId: "p" }, target);
+    const { systemInstruction, contents } = out.request || out;
+    expect(systemInstruction.parts.map((p) => p.text)).toEqual(["RULE_ONE", "RULE_TWO", "RULE_THREE"]);
+    expect(contents).toEqual([{ role: "user", parts: [{ text: "hi" }] }]);
+  });
+
+  it("sends a lone developer message as user content, like a lone system message", () => {
+    const out = O2G({ messages: [{ role: "developer", content: "RULE" }] });
+    expect(out.contents).toEqual([{ role: "user", parts: [{ text: "RULE" }] }]);
   });
 });
 

@@ -11,6 +11,7 @@
 
 ## Fixes
 - **Claude usage** no longer counts cached tokens twice for streamed replies in OpenAI format, so new prompt totals and costs will be lower. 1-hour cache writes now use their own rate. Existing usage history is not corrected.
+- **Gemini** keeps every system and developer message instead of only the last system message, including on Gemini CLI, Antigravity and Vertex.
 
 # v0.6.5 (2026-12-22)
 
