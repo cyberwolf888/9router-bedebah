@@ -50,7 +50,10 @@ export function GenericExampleCard({ providerId, kind }) {
   ));
 
   // Get models for this kind (e.g., type="image")
-  const kindModels = getModelsByProviderId(providerId).filter((m) => getModelKind(m) === kind);
+  const useLiveModels = providerId === "gemini" && kind === "image";
+  const [liveModels, setLiveModels] = useState(null);
+  const [modelNote, setModelNote] = useState("");
+  const kindModels = liveModels || getModelsByProviderId(providerId).filter((m) => getModelKind(m) === kind);
   // Kinds that need a model identifier in the request (image/video/music/systemone)
   const KIND_NEEDS_MODEL = new Set(["image", "video", "music", "imageToText", "systemone"]);
   const needsModel = KIND_NEEDS_MODEL.has(kind);
@@ -102,6 +105,38 @@ export function GenericExampleCard({ providerId, kind }) {
       })
       .catch(() => {});
   }, [providerId]);
+
+  useEffect(() => {
+    if (!useLiveModels) return;
+    let cancelled = false;
+    (async () => {
+      try {
+        // /api/providers/client omits providers without usage tracking, such as Gemini.
+        const clientRes = await fetch("/api/providers", { cache: "no-store" });
+        if (!clientRes.ok) throw new Error("Failed to load connections");
+        const { connections: all = [] } = await clientRes.json();
+        const conn = all.find((c) => c.provider === providerId && c.isActive !== false);
+        if (!conn) {
+          if (!cancelled) setModelNote("Showing built-in models. Add a connection to load the provider's current list.");
+          return;
+        }
+        const res = await fetch(`/api/providers/${conn.id}/models`);
+        if (!res.ok) throw new Error("Failed to load models");
+        const data = await res.json();
+        // Catalogs saved by older versions can lack the image tag, so also match built-in IDs.
+        const builtInIds = new Set(getModelsByProviderId(providerId).filter((m) => getModelKind(m) === kind).map((m) => m.id));
+        const models = (data.models || []).filter((m) => getModelKind(m) === kind || builtInIds.has(m.id));
+        if (!models.length) throw new Error("No image models returned");
+        if (cancelled) return;
+        setLiveModels(models);
+        setSelectedModel((current) => (models.some((m) => m.id === current) ? current : models[0].id));
+        setModelNote(data.warning ? "Couldn't refresh the list. Showing the last saved models." : "");
+      } catch {
+        if (!cancelled) setModelNote("Couldn't load the provider's current models. Showing built-in models.");
+      }
+    })();
+    return () => { cancelled = true; };
+  }, [providerId, kind, useLiveModels]);
 
   // Safe to early-return now that all hooks are declared
   if (!kindConfig || !exConfig) return null;
@@ -283,6 +318,7 @@ export function GenericExampleCard({ providerId, kind }) {
                 <option key={m.id} value={m.id}>{m.name || m.id}</option>
               ))}
             </select>
+            {modelNote && <p className="mt-1 text-xs text-text-muted">{modelNote}</p>}
           </Row>
         ) : allowManualModel ? (
           <Row label="Model">

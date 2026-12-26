@@ -2,6 +2,9 @@
 
 ## Changes
 - **Token Saver** functions are now all off by default, including RTK and Headroom's Kompress. Existing installs that never changed these toggles also switch to off, which may increase token use. Saved choices are kept. Turn them on in Dashboard → Token Saver.
+- **Gemini images** now list the models available from Google in the dashboard example. Built-in image models are now Nano Banana 3, Gemini 3 Pro Image and Gemini 3.1 Flash Lite Image, replacing retired and deprecated IDs. Update any combos or clients that use the old IDs.
+- **Gemini web search** now defaults to `gemini-3.5-flash-lite` because `gemini-2.5-flash` is deprecated.
+- **Image provider pages** no longer show web search settings in the Image Config card.
 
 # v0.6.5 (2026-12-22)
 

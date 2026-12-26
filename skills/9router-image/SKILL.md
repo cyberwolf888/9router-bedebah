@@ -38,7 +38,7 @@ Save to file (binary):
 curl -X POST "$NINEROUTER_URL/v1/images/generations?response_format=binary" \
   -H "Authorization: Bearer $NINEROUTER_KEY" \
   -H "Content-Type: application/json" \
-  -d '{"model":"gemini/gemini-3-pro-image-preview","prompt":"watercolor mountains at sunrise","size":"1024x1024"}' \
+  -d '{"model":"gemini/gemini-3-pro-image","prompt":"watercolor mountains at sunrise","size":"1024x1024"}' \
   --output out.png
 ```
 
@@ -48,7 +48,7 @@ JS (URL response):
 const r = await fetch(`${process.env.NINEROUTER_URL}/v1/images/generations`, {
   method: "POST",
   headers: { "Authorization": `Bearer ${process.env.NINEROUTER_KEY}`, "Content-Type": "application/json" },
-  body: JSON.stringify({ model: "gemini/gemini-3-pro-image-preview", prompt: "neon city", size: "1024x1024" }),
+  body: JSON.stringify({ model: "gemini/gemini-3-pro-image", prompt: "neon city", size: "1024x1024" }),
 });
 const { data } = await r.json();
 console.log(data[0].url || data[0].b64_json.slice(0, 40));
