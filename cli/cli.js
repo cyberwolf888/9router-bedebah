@@ -484,6 +484,9 @@ function isRestrictedEnvironment() {
 
 // Check if new version available, return latest version or null
 function checkForUpdate() {
+  // Disabled: server/registry version check is turned off.
+  return Promise.resolve(null);
+  /*
   return new Promise((resolve) => {
     if (skipUpdate) {
       resolve(null);
@@ -527,6 +530,7 @@ function checkForUpdate() {
     req.on("error", () => done(null));
     req.on("timeout", () => { req.destroy(); done(null); });
   });
+  */
 }
 
 // Open browser

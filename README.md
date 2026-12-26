@@ -560,7 +560,8 @@ Set `X-9Router-Token-Saver: off` to bypass all token savers for one chat request
 Tool outputs (`git diff`, `grep`, `find`, `ls`, `tree`, log dumps...) often eat 30-50% of your prompt budget. RTK detects them and applies smart, lossless compression **before** the request hits the LLM:
 
 - **Filters:** `git-status`, `find`, `ls`, `tree`, `dedup-log`, `search-list`, `build-output`, `pytest`, `go-test`
-- **Auto-detect:** No config needed — RTK peeks the first 1KB of each `tool_result` and picks the right filter.
+- **Opt-in:** Off by default. Enable in Dashboard → Token Saver.
+- **Auto-detect:** RTK peeks the first 1KB of each `tool_result` and picks the right filter.
 - **Safe by design:** If a filter fails, throws, or makes output bigger, RTK silently keeps the original text. Errors never break your request.
 - **Universal:** Works across all formats (OpenAI, Claude, Gemini, Cursor, Kiro, OpenAI Responses) because it runs **before** any format translation.
 - **Default ON:** Toggle anytime in Dashboard → Endpoint settings.
@@ -717,7 +718,7 @@ Seamless translation between formats:
 
 | Tier                | Provider              | Cost         | Quota Reset      | Best For                                |
 | ------------------- | --------------------- | ------------ | ---------------- | --------------------------------------- |
-| **🚀 TOKEN SAVER**  | **RTK (built-in)**    | **FREE**     | Always on        | **Save 20-40% tokens on EVERY request** |
+| **🚀 TOKEN SAVER**  | **RTK (built-in)**    | **FREE**     | Opt-in           | **Save 20-40% tokens on EVERY request** |
 | **💳 SUBSCRIPTION** | Claude Code (Pro/Max) | $20-200/mo   | 5h + weekly      | Already subscribed                      |
 |                     | Codex (Plus/Pro)      | $20-200/mo   | 5h + weekly      | OpenAI users                            |
 |                     | GitHub Copilot        | $10-19/mo    | Monthly          | GitHub users                            |
@@ -1459,7 +1460,7 @@ Notes:
 
 **High costs**
 
-- Enable RTK in Dashboard → Endpoint settings (default ON, saves 20-40% tokens)
+- Enable RTK in Dashboard → Token Saver (default OFF, saves 20-40% tokens)
 - Check usage stats in Dashboard
 - Switch primary model to GLM/MiniMax
 - Use free tier (Kiro, OpenCode Free, Vertex) for non-critical tasks

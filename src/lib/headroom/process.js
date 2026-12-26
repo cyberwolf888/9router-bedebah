@@ -44,7 +44,8 @@ export function getManagedPid() {
 
 // Build proxy CLI flags for the active compression extras. `[code]` (AST
 // compression) is off by default in headroom → pass --code-aware to turn it on;
-// `[ml]` (Kompress) is on by default → pass --disable-kompress to turn it off.
+// `[ml]` (Kompress) is on by default in headroom but opt-in here → pass
+// --disable-kompress unless the user enabled it.
 function extrasProxyArgs({ codeAware, kompress } = {}) {
   const args = [];
   if (codeAware) args.push("--code-aware");
@@ -52,7 +53,7 @@ function extrasProxyArgs({ codeAware, kompress } = {}) {
   return args;
 }
 
-export async function startHeadroomProxy({ port = DEFAULT_PORT, codeAware = false, kompress = true } = {}) {
+export async function startHeadroomProxy({ port = DEFAULT_PORT, codeAware = false, kompress = false } = {}) {
   const safePort = Number(port) > 0 && Number(port) < 65536 ? Number(port) : DEFAULT_PORT;
   const binary = findHeadroomBinary();
   if (!binary) {

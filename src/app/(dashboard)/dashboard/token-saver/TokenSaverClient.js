@@ -209,7 +209,7 @@ function CustomPromptPresets({ settings, onChange }) {
 }
 
 export default function TokenSaverClient() {
-  const [rtkEnabled, setRtkEnabledState] = useState(true);
+  const [rtkEnabled, setRtkEnabledState] = useState(false);
   const [headroomEnabled, setHeadroomEnabled] = useState(false);
   const [headroomUrl, setHeadroomUrl] = useState("http://localhost:8787");
   const [headroomTimeoutMs, setHeadroomTimeoutMs] = useState(3000);
@@ -236,7 +236,7 @@ export default function TokenSaverClient() {
   const [installLog, setInstallLog] = useState("");
   const [extrasConfirm, setExtrasConfirm] = useState(null);
   const [codeAware, setCodeAware] = useState(false);
-  const [kompress, setKompress] = useState(true);
+  const [kompress, setKompress] = useState(false);
   const [restartingProxy, setRestartingProxy] = useState(false);
   const logPollRef = useRef(null);
   const [cavemanEnabled, setCavemanEnabled] = useState(false);

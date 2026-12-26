@@ -1,3 +1,8 @@
+# Unreleased
+
+## Changes
+- **Token Saver** functions are now all off by default, including RTK and Headroom's Kompress. Existing installs that never changed these toggles also switch to off, which may increase token use. Saved choices are kept. Turn them on in Dashboard → Token Saver.
+
 # v0.6.5 (2026-12-22)
 
 ## Features
