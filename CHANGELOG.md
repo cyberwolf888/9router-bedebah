@@ -8,6 +8,7 @@
 - **Gemini images** now list the models available from Google in the dashboard example. Built-in image models are now Nano Banana 3, Gemini 3 Pro Image and Gemini 3.1 Flash Lite Image, replacing retired and deprecated IDs. Update any combos or clients that use the old IDs.
 - **Gemini web search** now defaults to `gemini-3.5-flash-lite` because `gemini-2.5-flash` is deprecated.
 - **Image provider pages** no longer show web search settings in the Image Config card.
+- **Update check** is removed. The dashboard no longer shows the "New version available" banner or contacts npm for new 9Router versions, and `GET /api/version` and `POST /api/version/update` are gone. `--skip-update` is still accepted.
 
 ## Fixes
 - **Claude usage** no longer counts cached tokens twice for streamed replies in OpenAI format, so new prompt totals and costs will be lower. 1-hour cache writes now use their own rate. Existing usage history is not corrected.
